@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>古籍·智库 | 中医研习平台</title>
+    <link rel="stylesheet" href="style.css">
+    <!-- 引入 Vue3 和 Supabase -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+    <!-- 图标库 -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body>
+    <div id="app" v-cloak>
+        <!-- 顶部导航 -->
+        <header>
+            <div class="nav-container">
+                <div class="logo">
+                    <span class="seal">医</span> 古籍·智库
+                </div>
+                <div class="mobile-menu-btn" @click="showMobileMenu = !showMobileMenu">
+                    <i class="fas fa-bars"></i>
+                </div>
+                <nav :class="{ 'mobile-active': showMobileMenu }">
+                    <a @click="navTo('home')" :class="{active: currentView==='home'}">藏书阁</a>
+                    <a @click="navTo('wiki')" :class="{active: currentView==='wiki'}">研习</a>
+                    <a @click="navTo('forum')" :class="{active: currentView==='forum'}">杏林论坛</a>
+                    <a @click="navTo('ai')" :class="{active: currentView==='ai'}">AI问道</a>
+                    <a v-if="isAdmin" @click="navTo('admin')" class="admin-link"><i class="fas fa-chart-line"></i> 衙门(后台)</a>
+                </nav>
+                <div class="user-panel">
+                    <div v-if="user" class="logged-in" @click="logout">
+                        <span class="level">Lv.{{ profile?.level }}</span>
+                        <span>{{ profile?.username }}</span>
+                        <i class="fas fa-sign-out-alt"></i>
+                    </div>
+                    <div v-else class="login-btn" @click="showAuthModal=true">
+                        登录 / 注册
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <main>
+            <!-- 1. 藏书阁 (Library) -->
+            <div v-if="currentView==='home'" class="fade-in">
+                <div class="section-header">
+                    <h2>典籍宝库</h2>
+                    <div class="actions">
+                        <select v-model="bookFilter" class="classical-select">
+                            <option value="all">全部分类</option>
+                            <option value="zhongyi">中医药</option>
+                            <option value="pianfang">偏方</option>
+                        </select>
+                        <label v-if="user" class="btn">
+                            <i class="fas fa-upload"></i> 上传书籍
+                            <input type="file" hidden accept=".pdf,.txt" @change="handleUpload">
+                        </label>
+                    </div>
+                </div>
+                
+                <div class="upload-progress" v-if="uploadStatus">{{ uploadStatus }}</div>
+
+                <div class="book-grid">
+                    <div class="book-card" v-for="book in books" :key="book.id">
+                        <div class="book-cover">{{ book.title.substring(0,1) }}</div>
+                        <div class="book-info">
+                            <h3>{{ book.title }}</h3>
+                            <p class="meta">上传: {{ book.uploader_name }}</p>
+                            <span class="tag">{{ book.category || '典籍' }}</span>
+                            <a :href="book.file_url" target="_blank" class="read-btn" @click="track('read_book', book.title)">阅读</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. 研习批注 (Wiki) -->
+            <div v-if="currentView==='wiki'" class="fade-in wiki-container">
+                <div class="paper-content">
+                    <h1 class="wiki-title">伤寒论 · 辨太阳病脉证并治</h1>
+                    <div class="classic-text">
+                        <p v-for="(sentence, idx) in wikiSentences" :key="idx" 
+                           class="sentence" 
+                           :class="{ annotated: hasAnnotation(idx) }"
+                           @click="openAnnotation(idx)">
+                            {{ sentence }}
+                        </p>
+                    </div>
+                </div>
+                
+                <!-- 批注侧边栏 -->
+                <div class="sidebar" :class="{ open: showSidebar }">
+                    <div class="sidebar-header">
+                        <h3>批注详情</h3>
+                        <button @click="showSidebar=false">×</button>
+                    </div>
+                    <div class="anno-list">
+                        <div v-for="anno in currentAnnotations" class="anno-card">
+                            <div class="anno-user">
+                                <span>{{ anno.user_name }}</span>
+                                <span class="time">{{ new Date(anno.created_at).toLocaleDateString() }}</span>
+                            </div>
+                            <div class="anno-text">{{ anno.content }}</div>
+                        </div>
+                        <div v-if="currentAnnotations.length===0" class="empty-tip">暂无批注，点击下方添加</div>
+                    </div>
+                    <div class="anno-input" v-if="user">
+                        <textarea v-model="newAnnotation" placeholder="输入您的见解..."></textarea>
+                        <button class="btn full" @click="submitAnnotation">提交 (+5积分)</button>
+                    </div>
+                    <div v-else class="login-tip">请登录后参与批注</div>
+                </div>
+            </div>
+
+            <!-- 3. 论坛 (Forum) -->
+            <div v-if="currentView==='forum'" class="fade-in">
+                <div class="forum-header">
+                    <div class="forum-tabs">
+                        <span v-for="tab in forumTabs" 
+                              :class="{active: currentForumTab===tab}" 
+                              @click="currentForumTab=tab">{{ tab }}</span>
+                    </div>
+                    <button v-if="user" class="btn" @click="showPostModal=true">发帖</button>
+                </div>
+                <div class="post-list">
+                    <div class="post-item" v-for="post in filteredPosts" :key="post.id">
+                        <div class="post-main">
+                            <h4><span class="cat-badge">{{ post.category }}</span> {{ post.title }}</h4>
+                            <div class="post-meta">
+                                <span>{{ post.author_name }}</span>
+                                <span><i class="fas fa-heart"></i> {{ post.likes }}</span>
+                            </div>
+                        </div>
+                        <button class="like-btn" @click="likePost(post)">
+                            👍 认可
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 4. AI 对话 -->
+            <div v-if="currentView==='ai'" class="fade-in ai-container">
+                <div class="chat-window" id="chatWindow">
+                    <div v-for="msg in aiMessages" :class="['msg', msg.role]">
+                        <div class="bubble">{{ msg.content }}</div>
+                    </div>
+                </div>
+                <div class="chat-input">
+                    <input v-model="aiInput" @keyup.enter="sendAiMessage" placeholder="基于上传的医书提问...">
+                    <button @click="sendAiMessage">发送</button>
+                </div>
+            </div>
+
+            <!-- 5. 管理后台 (Admin) -->
+            <div v-if="currentView==='admin'" class="fade-in admin-panel">
+                <h2>后台数据分析</h2>
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <h3>总用户数</h3>
+                        <div class="num">{{ adminData.userCount || 0 }}</div>
+                    </div>
+                    <div class="stat-card">
+                        <h3>今日活跃</h3>
+                        <div class="num">{{ adminData.eventsToday || 0 }}</div>
+                    </div>
+                </div>
+                
+                <h3>数据埋点日志</h3>
+                <div class="data-table-wrapper">
+                    <table class="data-table">
+                        <thead><tr><th>时间</th><th>用户</th><th>事件</th><th>详情</th></tr></thead>
+                        <tbody>
+                            <tr v-for="log in adminData.logs">
+                                <td>{{ new Date(log.created_at).toLocaleTimeString() }}</td>
+                                <td>{{ log.user_id ? '注册用户' : '访客' }}</td>
+                                <td>{{ log.event_name }}</td>
+                                <td>{{ log.event_data }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </main>
+
+        <!-- 登录弹窗 -->
+        <div class="modal" v-if="showAuthModal">
+            <div class="modal-content">
+                <h3>{{ isRegister ? '注册新账号' : '用户登录' }}</h3>
+                <input v-if="isRegister" v-model="authForm.username" placeholder="您的尊姓大名">
+                <input v-model="authForm.email" type="email" placeholder="邮箱地址">
+                <input v-model="authForm.password" type="password" placeholder="密码">
+                <button class="btn full" @click="handleAuth">{{ isRegister ? '注册' : '登录' }}</button>
+                <p class="switch-auth" @click="isRegister = !isRegister">
+                    {{ isRegister ? '已有账号？去登录' : '没有账号？去注册' }}
+                </p>
+                <button class="close-btn" @click="showAuthModal=false">×</button>
+            </div>
+        </div>
+        
+        <!-- 发帖弹窗 -->
+        <div class="modal" v-if="showPostModal">
+            <div class="modal-content">
+                <h3>发布新帖</h3>
+                <select v-model="newPost.category" class="input-full">
+                    <option v-for="tab in forumTabs" :value="tab">{{ tab }}</option>
+                </select>
+                <input v-model="newPost.title" class="input-full" placeholder="标题">
+                <textarea v-model="newPost.content" class="input-full" placeholder="内容..."></textarea>
+                <button class="btn full" @click="createPost">发布 (+10积分)</button>
+                <button class="close-btn" @click="showPostModal=false">×</button>
+            </div>
+        </div>
+
+    </div>
+    <script src="app.js"></script>
+</body>
+</html>
